@@ -1,85 +1,111 @@
-# HelpDesk TI · microsserviços
+Vou remover o bloco de vídeo, o roteiro e os trechos voltados à apresentação, mantendo só a documentação técnica do projeto.
 
-> **Vídeo de demonstração (4–6 min):** `[COLOQUE AQUI O LINK DO YOUTUBE (não listado) OU DO GOOGLE DRIVE]`
->
-> Roteiro pronto no final deste README.
+Pronto: removi o placeholder de vídeo, o link para o roteiro, a seção de roteiro e as instruções voltadas a demonstração. Ficou só a documentação do projeto (também atualizei README.md local):
 
-Sistema de chamados de TI (estilo GLPI simplificado) em **Python + FastAPI**.
-O projeto original era um monólito; agora ele está separado em **três serviços independentes**,
-cada um com o seu banco, mais um **API Gateway** que é o único ponto de entrada na porta **8000**.
-A tela e todas as funcionalidades continuam iguais — só a arquitetura mudou.
+# HelpDesk TI — Microsserviços
+
+Sistema de gestão de chamados de TI (estilo GLPI simplificado) em **Python + FastAPI**, dividido em **três serviços independentes** — Usuários, Inventário e Chamados — com **API Gateway** único ponto de entrada em `http://localhost:8000`. Cada serviço possui banco próprio e pode ser implantado separadamente.
 
 ## Arquitetura
 
 ```mermaid
 flowchart TB
-    Tela[Tela do HelpDesk] --> Gateway[API Gateway :8000]
-    Gateway --> SU[Serviço de Usuários]
-    Gateway --> SI[Serviço de Inventário]
-    Gateway --> SC[Serviço de Chamados]
-    SC -->|HTTP com token, timeout 2s| SU
-    SC -->|HTTP com token, timeout 2s| SI
-    SU --> BU[(Banco de usuários)]
-    SI --> BI[(Banco de inventário)]
-    SC --> BC[(Banco de chamados + notificações)]
+    Cliente[Navegador / Cliente HTTP] -->|HTTP :8000| Gateway[API Gateway]
+    Gateway -->|/auth, /usuarios| SU[Serviço de Usuários]
+    Gateway -->|/ativos| SI[Serviço de Inventário]
+    Gateway -->|/chamados, /notificacoes| SC[Serviço de Chamados]
+    SC -->|HTTP com token, timeout 2 s| SU
+    SC -->|HTTP com token, timeout 2 s| SI
+    SU --> BU[(usuarios.db)]
+    SI --> BI[(inventario.db)]
+    SC --> BC[(chamados.db)]
     Gateway -. GET /saude .-> SU
     Gateway -. GET /saude .-> SI
     Gateway -. GET /saude .-> SC
 ```
 
-Opcional (bônus) não implementado: fila de eventos + serviço de Notificações separado.
-As notificações continuam funcionando, gravadas no banco do serviço de Chamados — isso evita
-mais uma infraestrutura e mantém os chamados funcionando mesmo se algo relacionado a avisos falhar.
+- **Isolamento de dados:** cada serviço possui um banco SQLite próprio, montado em volume dedicado. Não há chaves estrangeiras entre bancos; referências a usuários e equipamentos são inteiros validados por HTTP.
+- **Ponto de entrada único:** o gateway serve a tela estática e encaminha as demais rotas. Em Docker, somente ele publica porta (`127.0.0.1:8000`); serviços e bancos permanecem na rede interna.
+- **Observabilidade básica:** `GET /saude` em cada serviço e `GET /saude` agregado no gateway (`status: ok` ou `degradado`, com o estado de cada dependente).
+- **Notificações:** são gravadas no banco do serviço de Chamados, sem fila de eventos nem serviço dedicado, o que evita infraestrutura adicional.
 
-### Estrutura
+### Estrutura do repositório
 
 ```
-gateway/                  API Gateway + tela (index.html, app.js, estilo.css)
-servicos/usuarios/        login, JWT, cadastro de usuários  → usuarios.db
-servicos/inventario/      equipamentos de TI                → inventario.db
-servicos/chamados/        chamados, SLA, comentários e notificações → chamados.db
-tests/                    teste da tela
+gateway/                     API Gateway (FastAPI + httpx) e tela (web/)
+servicos/usuarios/           Login, emissão/validação de JWT e cadastro de usuários
+servicos/inventario/         Cadastro e consulta de equipamentos (ativos)
+servicos/chamados/           Chamados, SLA, comentários, notificações e clientes HTTP
+tests/                       Testes da tela
+.github/workflows/testes.yml CI: pytest por serviço + pip-audit
 ```
 
-Cada serviço tem o seu próprio `Dockerfile`, `requirements.txt`, pacote Python e testes.
-Qualquer um pode ser iniciado sozinho (`uvicorn usuarios.main:app`, por exemplo).
+Cada serviço contém `Dockerfile`, `requirements.txt`, pacote Python e suíte de testes próprios, e pode ser iniciado isoladamente.
 
-## Como rodar
+## Como executar
 
-```bash
+### Docker Compose (recomendado)
+
+Requisito: Docker com Compose v2.
+
+```powershell
+Copy-Item .env.example .env
+python -c "import secrets; print('JWT_SEGREDO=' + secrets.token_urlsafe(48))"  # cole a linha no .env
+notepad .env
 docker compose up --build
 docker compose ps
 ```
 
-Abra **http://localhost:8000**. O gateway serve a tela e encaminha:
+Acesse **http://localhost:8000**. O Compose constrói as quatro imagens, aguarda os healthchecks dos serviços e inicia o gateway. Sem `.env`, é usado um segredo de desenvolvimento, que não deve ser utilizado em produção.
 
-| Rota | Serviço |
+| Rota | Serviço responsável |
 |---|---|
 | `/auth/login`, `/auth/eu`, `/usuarios` | Usuários |
 | `/ativos` | Inventário |
 | `/chamados`, `/notificacoes` | Chamados |
+| `/saude` | Gateway (agrega os três serviços) |
+| `/`, `/app.js`, `/estilo.css` | Gateway (tela) |
 
-Copie `.env.example` para `.env` para trocar o `JWT_SEGREDO` (use o mesmo valor para todos os serviços).
-Sem `.env`, o Compose usa um segredo de desenvolvimento — nunca use essa configuração em produção.
+### Execução local sem Docker
 
-**Sem Docker** (Python 3.11+), em quatro terminais, com `JWT_SEGREDO` compartilhado:
+Requisitos: Python 3.11+ e `pip install -r requirements-dev.txt`. Abra quatro terminais e use **o mesmo `JWT_SEGREDO`** em todos.
 
-```bash
-# em servicos/usuarios
-DATABASE_URL=sqlite:///./usuarios.db uvicorn usuarios.main:app --port 8001
-# em servicos/inventario
-DATABASE_URL=sqlite:///./inventario.db uvicorn inventario.main:app --port 8002
-# em servicos/chamados
-DATABASE_URL=sqlite:///./chamados.db USUARIOS_URL=http://localhost:8001 \
-  INVENTARIO_URL=http://localhost:8002 uvicorn chamados.main:app --port 8003
-# em gateway
-USUARIOS_URL=http://localhost:8001 INVENTARIO_URL=http://localhost:8002 \
-  CHAMADOS_URL=http://localhost:8003 uvicorn gateway.main:app --port 8000
+```powershell
+# Terminal 1 — Usuários (porta 8001)
+cd servicos/usuarios
+$env:JWT_SEGREDO = "segredo-compartilhado-de-desenvolvimento-com-32-caracteres"
+python -m uvicorn usuarios.main:app --port 8001
 ```
 
-### Contas de acesso
+```powershell
+# Terminal 2 — Inventário (porta 8002)
+cd servicos/inventario
+$env:JWT_SEGREDO = "segredo-compartilhado-de-desenvolvimento-com-32-caracteres"
+python -m uvicorn inventario.main:app --port 8002
+```
 
-Senha para todas: **`Helpdesk2026`** (configurável por `SENHA_EXEMPLO`).
+```powershell
+# Terminal 3 — Chamados (porta 8003)
+cd servicos/chamados
+$env:JWT_SEGREDO = "segredo-compartilhado-de-desenvolvimento-com-32-caracteres"
+python -m uvicorn chamados.main:app --port 8003
+```
+
+```powershell
+# Terminal 4 — Gateway (porta 8000)
+cd gateway
+$env:JWT_SEGREDO = "segredo-compartilhado-de-desenvolvimento-com-32-caracteres"
+$env:USUARIOS_URL = "http://localhost:8001"
+$env:INVENTARIO_URL = "http://localhost:8002"
+$env:CHAMADOS_URL = "http://localhost:8003"
+python -m uvicorn gateway.main:app --port 8000
+```
+
+Cada serviço cria o próprio arquivo `.db` no diretório em que é executado. Para reproduzir o isolamento do Compose, configure `DATABASE_URL` com um caminho exclusivo por serviço.
+
+### Contas de exemplo
+
+Criadas na primeira inicialização (`DADOS_EXEMPLO=1`), uma vez em cada banco. Senha para todas: `Helpdesk2026` (configurável por `SENHA_EXEMPLO`).
 
 | E-mail | Perfil |
 |---|---|
@@ -87,69 +113,36 @@ Senha para todas: **`Helpdesk2026`** (configurável por `SENHA_EXEMPLO`).
 | `carla@empresa.com`, `diego@empresa.com` | Técnicos |
 | `ana@empresa.com`, `bruno@empresa.com` | Solicitantes |
 
-Use **Carla** para o fluxo completo e **Ana** para conferir as permissões.
-Os dados de exemplo são criados por cada serviço no seu próprio banco, apenas na primeira subida (`DADOS_EXEMPLO=1`).
-
 ## Funcionalidades
 
-Abrir chamado com SLA (crítica 4 h, alta 8 h, média 24 h, baixa 72 h), atribuir técnico,
-mudar status (`aberto → em_atendimento → resolvido → fechado`, com reabertura permitida),
-comentar, ver o painel e receber notificações. As mesmas regras de permissão do monólito valem:
-solicitante vê só os próprios chamados, só técnicos/admin atribuem e resolvem, só admin cria usuários.
+Abertura de chamado com SLA por prioridade (crítica 4 h, alta 8 h, média 24 h, baixa 72 h), atribuição de técnico, transições de status (`aberto → em_atendimento → resolvido → fechado`, com reabertura), comentários, painel e notificações. Permissões mantidas do monólito: o solicitante acessa apenas os próprios chamados e notificações, somente técnicos e administradores atribuem e resolvem, somente administradores criam usuários. Chamado de outro solicitante responde `404`, e não `403`, para não revelar a existência do registro.
 
 ## Segurança
 
-- `/auth/login` é o único lugar que emite tokens; **todos os serviços validam o JWT** antes de responder.
-- Os serviços de Inventário e Chamados validam assinatura, prazo, emissor e perfil **localmente**,
-  sem ler o banco de usuários. O login confere também se o usuário está ativo no banco dele.
-- Ao chamar outro serviço, o Chamados **repassa o `Authorization`** do usuário.
-- Só o gateway publica porta; serviços e bancos ficam apenas na rede interna do Docker.
-- Segredo `JWT_SEGREDO` vem do `.env`/ambiente; os contêineres rodam como usuário sem privilégios,
-  com sistema de arquivos somente leitura e sem capacidades extras.
+- `POST /auth/login` é o único emissor de tokens; **todas as rotas de dados exigem `Authorization: Bearer ...`** e são validadas no próprio serviço antes de qualquer consulta.
+- JWT HS256 assinado com `JWT_SEGREDO`, com validade, emissor, algoritmo fixo e claims obrigatórios; `alg: none` é recusado. Inventário e Chamados validam o token localmente, sem consultar o banco de Usuários; o login confirma `ativo` no banco de Usuários.
+- Ao consultar outro serviço, Chamados **repassa o `Authorization`** recebido, validado novamente no destino.
+- Senhas com hash `scrypt` e sal aleatório; bloqueio temporário após 5 falhas de login; campos extras recusados (`extra="forbid"`); escape de texto no front-end e cabeçalhos de segurança HTTP.
+- `JWT_SEGREDO` vem apenas de variável de ambiente / `.env` (fora do Git). Os contêineres executam como usuário sem privilégios, com raiz somente leitura e sem capacidades extras.
 
-Detalhes em [SECURITY.md](SECURITY.md).
+Detalhes completos em [SECURITY.md](SECURITY.md).
 
-## Decisões tomadas
+## Decisões técnicas e trade-offs
 
-1. **Banco por serviço:** cada SQLite é um volume separado. As FK entre serviços foram removidas;
-   `solicitante_id`, `tecnico_id`, `ativo_id` e `autor_id` são só inteiros. A existência do técnico
-   e do equipamento é conferida pela rede no momento da operação.
-2. **HTTP com timeout e falha clara:** Chamados usa `httpx` com timeout de 2 s. Se Usuários ou
-   Inventário estiver fora, responde `503` com mensagem explicando qual serviço falhou, sem travar.
-   O gateway espera 5 s (`GATEWAY_TIMEOUT_SEGUNDOS`) para conseguir repassar essa mensagem.
-3. **Token compartilhado, banco não compartilhado:** o JWT é assinado com o mesmo segredo e
-   carrega o perfil. Assim cada serviço aplica as permissões sem depender do banco dos outros.
-   Um usuário desativado é barrado no próprio serviço de Usuários.
-4. **Gateway fino:** FastAPI + `httpx` repassando método, corpo, query e cabeçalhos. A tela continua
-   com `API = ""` (mesma origem), então nenhuma URL precisou mudar. `GET /saude` do gateway mostra
-   quais serviços estão no ar.
-5. **Notificações no serviço de Chamados:** são geradas pelas mesmas regras de antes e ficam no banco
-   dos chamados. Fila de eventos e um serviço de Notificações separado ficaram como bônus opcional.
-6. **Cada serviço sobe sozinho:** o *seed* de cada um é local; o Chamados não precisa que os outros
-   estejam prontos para iniciar (usa apenas os ids conhecidos dos exemplos).
+| Decisão | Justificativa | Trade-off / risco conhecido |
+|---|---|---|
+| **Banco por serviço** (3 volumes SQLite, sem FK entre bancos) | Isola o domínio de cada serviço e permite evolução e deploy independentes. | A validade de `tecnico_id` e `ativo_id` ocorre em tempo de execução via HTTP; não há integridade referencial transacional entre bancos. |
+| **JWT com segredo compartilhado, sem consulta ao banco de Usuários** | Evita acoplamento e uma chamada extra a cada requisição; cada serviço aplica permissões a partir do perfil no token. | Alteração de perfil ou desativação só valerá no próximo login; `ativo` é conferido no login. |
+| **HTTP com `Authorization` e timeout (2 s nos serviços, 5 s no gateway)** | Preserva o contexto do usuário entre serviços e falha de forma previsível quando um dependente cai (`503` com o nome do serviço). | A rede passa a ser uma superfície de falha inexistente no monólito; operações que envolvem mais de um serviço não são transacionais. |
+| **Gateway fino (proxy reverso)** | Mantém `API = ""` no front-end: nenhuma URL da tela precisou mudar. | Ponto único de entrada; em produção deve ficar atrás de HTTPS e balanceador. |
+| **Notificações no banco de Chamados** | Reusam as mesmas regras de geração e não exigem fila nem serviço adicional. | Notificações não são assíncronas nem entregues por um serviço dedicado. |
+| **Seed local por serviço** | Qualquer serviço sobe sozinho, sem depender da prontidão dos outros. | Dados de exemplo são independentes; desative em produção com `DADOS_EXEMPLO=0`. |
 
 ## Testes
 
-```bash
+```powershell
 pip install -r requirements-dev.txt
-pytest -q
+python -m pytest -q
 ```
 
-São **39 testes**, separados por serviço (`servicos/<servico>/tests/`): regras de negócio,
-permissões, token inválido/vencido/sem assinatura, campos extras, limites de tamanho,
-comunicação HTTP com token repassado e simulação de serviço fora do ar (503).
-O GitHub Actions roda a suíte e o `pip-audit` a cada envio.
-
-## Roteiro do vídeo (4–6 min)
-
-1. Mostre o diagrama acima e explique os serviços, o gateway e os bancos.
-2. `docker compose up --build` e `docker compose ps`.
-3. Pela tela, entre como **carla@empresa.com**, abra um chamado com equipamento, atribua,
-   resolva e feche. Repare que a URL continua `localhost:8000`.
-4. `curl -i http://localhost:8000/chamados` (sem token) → **401**; entre como Ana e tente ver
-   o chamado da Carla → **404**.
-5. Mostre os três volumes/bancos (`docker volume ls` e os arquivos em cada volume).
-6. `docker compose stop inventario`: lista de usuários e chamados continua; abrir chamado com
-   equipamento mostra **503 com mensagem clara**. Depois `docker compose start inventario`.
-7. Explique o que mudou: deploy independente e isolamento de banco melhoraram; a rede, o timeout
-   e a consistência entre serviços são novos desafios.
+São **39 testes** organizados por serviço (`servicos/<servico>/tests/`, `gateway/tests/` e `tests/`): regras de SLA e transições, permissões, token ausente/inválido/vencido/sem assinatura, validação de campos e tamanhos, repasse de `Authorization` e simulação de serviço fora do ar (`503`). O GitHub Actions executa a suíte e o `pip-audit` a cada push ou pull request.
