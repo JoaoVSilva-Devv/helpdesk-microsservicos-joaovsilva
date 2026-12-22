@@ -1,7 +1,3 @@
-Vou remover o bloco de vídeo, o roteiro e os trechos voltados à apresentação, mantendo só a documentação técnica do projeto.
-
-Pronto: removi o placeholder de vídeo, o link para o roteiro, a seção de roteiro e as instruções voltadas a demonstração. Ficou só a documentação do projeto (também atualizei README.md local):
-
 # HelpDesk TI — Microsserviços
 
 Sistema de gestão de chamados de TI (estilo GLPI simplificado) em **Python + FastAPI**, dividido em **três serviços independentes** — Usuários, Inventário e Chamados — com **API Gateway** único ponto de entrada em `http://localhost:8000`. Cada serviço possui banco próprio e pode ser implantado separadamente.
